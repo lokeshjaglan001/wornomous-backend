@@ -1,0 +1,412 @@
+// Models are added per-module as each module is built (ponytail: no speculative tables).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Auth Service (Module 1)
+// ---------------------------------------------------------------------------
+
+enum OrgTier {
+  FREE
+  GROWTH
+  ENTERPRISE
+}
+
+enum MemberRole {
+  OWNER
+  ADMIN
+  DEVELOPER
+  VIEWER
+}
+
+model Developer {
+  id           String       @id @default(cuid())
+  email        String       @unique
+  passwordHash String
+  createdAt    DateTime     @default(now())
+  memberships  Membership[]
+}
+
+model Organization {
+  id           String        @id @default(cuid())
+  name         String
+  tier         OrgTier       @default(FREE)
+  createdAt    DateTime      @default(now())
+  memberships  Membership[]
+  apiKeys      ApiKey[]
+  sessionKeys  SessionKey[]
+  subscription Subscription?
+  payments     Payment[]
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  CANCELED
+  PAST_DUE
+}
+
+// One active subscription per org. Base fee is prepaid (Razorpay); overage from the prior period is
+// added to the next purchase (postpaid). `lastBilledPeriod` = the YYYY-MM whose overage was settled.
+model Subscription {
+  id                 String             @id @default(cuid())
+  organization       Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId     String             @unique
+  tier               OrgTier
+  status             SubscriptionStatus @default(ACTIVE)
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  lastBilledPeriod   String? // YYYY-MM of the last period whose overage was billed
+  razorpayOrderId    String?
+  razorpayPaymentId  String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+}
+
+// Razorpay payment record. Each plan purchase = base fee (this period) + prior-period overage.
+model Payment {
+  id                String       @id @default(cuid())
+  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId    String
+  tier              OrgTier
+  amountUsdCents    Int // total charged (base + overage)
+  baseUsdCents      Int
+  overageUsdCents   Int
+  overageCalls      Int          @default(0)
+  overagePeriod     String? // YYYY-MM the overage came from
+  period            String // YYYY-MM the base fee covers
+  razorpayOrderId   String       @unique
+  razorpayPaymentId String?
+  status            String       @default("CREATED") // CREATED | PAID | FAILED
+  createdAt         DateTime     @default(now())
+
+  @@index([organizationId])
+}
+
+model Membership {
+  id           String       @id @default(cuid())
+  developer    Developer    @relation(fields: [developerId], references: [id], onDelete: Cascade)
+  developerId  String
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId String
+  role         MemberRole   @default(DEVELOPER)
+  createdAt    DateTime     @default(now())
+
+  @@unique([developerId, organizationId])
+}
+
+// API key: only the argon2 hash is stored. Plaintext is returned once at creation.
+// `prefix` is the public, non-secret lookup token (first segment of the key).
+model ApiKey {
+  id             String       @id @default(cuid())
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId String
+  name           String
+  prefix         String       @unique
+  keyHash        String
+  scopes         String[]     @default([])
+  createdAt      DateTime     @default(now())
+  lastUsedAt     DateTime?
+  revokedAt      DateTime?
+  usage          ApiKeyUsage[]
+}
+
+// Per-API-key monthly call count. Org totals live in UsageCounter; this breaks them down by key so
+// the dashboard can show which key drove the usage (org-scoped stats are the same on any browser).
+model ApiKeyUsage {
+  id        String   @id @default(cuid())
+  key       ApiKey   @relation(fields: [keyId], references: [id], onDelete: Cascade)
+  keyId     String
+  period    String // YYYY-MM
+  count     Int      @default(0)
+  updatedAt DateTime @updatedAt
+
+  @@unique([keyId, period])
+}
+
+// ---------------------------------------------------------------------------
+// Indexing Service (Module 2) — decoded on-chain events, source of truth for
+// Portfolio / Analytics / Risk off-chain state.
+// ---------------------------------------------------------------------------
+
+model IndexedEvent {
+  id           String   @id @default(cuid())
+  chainId      Int
+  address      String
+  contractName String
+  eventName    String
+  blockNumber  BigInt
+  txHash       String
+  logIndex     Int
+  args         Json
+  createdAt    DateTime @default(now())
+
+  @@unique([chainId, txHash, logIndex])
+  @@index([contractName, eventName])
+  @@index([address])
+  @@index([blockNumber])
+}
+
+model IndexCursor {
+  chainId   Int      @id
+  lastBlock BigInt
+  updatedAt DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Routing Service (Module 3) — historical per-protocol reliability, fed by
+// Execution outcomes, used to rank candidate routes.
+// ---------------------------------------------------------------------------
+
+model ProtocolStats {
+  protocolId   String   @id // bytes32 hex
+  chainId      Int
+  successCount Int      @default(0)
+  failureCount Int      @default(0)
+  updatedAt    DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Execution Service (Module 4) — intent -> route -> RouterContract -> status.
+// ---------------------------------------------------------------------------
+
+enum ExecutionStatus {
+  PENDING
+  CONFIRMED
+  FAILED
+}
+
+model Execution {
+  id             String          @id @default(cuid())
+  organizationId String
+  protocolId     String
+  tokenIn        String
+  tokenOut       String
+  amountIn       String
+  minAmountOut   String
+  estimatedOut   String?
+  status         ExecutionStatus @default(PENDING)
+  txHash         String?
+  amountOut      String?
+  failureReason  String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([organizationId])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// Portfolio Service (Module 5) — holdings (amounts) per wallet. Valuation/PnL
+// lives in Analytics (which has price feeds); Portfolio stays value-agnostic.
+// ---------------------------------------------------------------------------
+
+enum AssetKind {
+  TOKEN
+  VAULT
+}
+
+model TrackedAsset {
+  id             String    @id @default(cuid())
+  organizationId String
+  chainId        Int
+  address        String
+  symbol         String?
+  kind           AssetKind @default(TOKEN)
+  createdAt      DateTime  @default(now())
+
+  @@unique([organizationId, chainId, address])
+  @@index([organizationId])
+}
+
+model PortfolioSnapshot {
+  id             String   @id @default(cuid())
+  organizationId String
+  wallet         String
+  chainId        Int
+  holdings       Json
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, wallet])
+}
+
+// ---------------------------------------------------------------------------
+// Risk Service (Module 6) — configurable thresholds + triggered alerts across
+// concentration, protocol/contract risk, and on-chain liquidation checks.
+// ---------------------------------------------------------------------------
+
+model RiskProfile {
+  organizationId       String   @id
+  maxConcentrationBps  Int      @default(5000) // 50%
+  maxProtocolRiskScore Int      @default(50)
+  updatedAt            DateTime @updatedAt
+}
+
+model RiskAlert {
+  id             String   @id @default(cuid())
+  organizationId String
+  type           String // CONCENTRATION | PROTOCOL | LIQUIDATION
+  subject        String
+  detail         Json
+  createdAt      DateTime @default(now())
+
+  @@index([organizationId, createdAt])
+}
+
+// ---------------------------------------------------------------------------
+// Prediction Engine Service (Module 8) — market lifecycle mirror of the
+// on-chain PredictionMarketContract / OracleAdapter / Settlement.
+// ---------------------------------------------------------------------------
+
+enum MarketStatus {
+  FUNDING
+  OPEN
+  CLOSED
+  PENDING
+  RESOLVED
+  DISPUTED
+}
+
+model PredictionMarket {
+  marketId        String       @id
+  organizationId  String
+  question        String?
+  description     String?
+  numOutcomes     Int
+  liquidityParam  String
+  collateralToken String
+  pricingModule   String
+  oracleProvider  String?
+  status          MarketStatus @default(OPEN)
+  winningOutcome  Int?
+  fundingTime     DateTime?
+  openTime        DateTime?
+  closeTime       DateTime?
+  resolveTime     DateTime?
+  txHash          String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  trades          MarketTrade[]
+
+  @@index([organizationId])
+}
+
+model MarketTrade {
+  id             String           @id @default(cuid())
+  market         PredictionMarket @relation(fields: [marketId], references: [marketId], onDelete: Cascade)
+  marketId       String
+  organizationId String
+  outcome        Int
+  amount         String
+  isBuy          Boolean
+  txHash         String
+  createdAt      DateTime         @default(now())
+
+  @@index([marketId])
+}
+
+// ---------------------------------------------------------------------------
+// Billing Service (Module 9) — usage metering per org/period/category + tier quota.
+// ---------------------------------------------------------------------------
+
+model UsageCounter {
+  id             String   @id @default(cuid())
+  organizationId String
+  period         String // YYYY-MM
+  category       String // API | EXECUTION
+  count          Int      @default(0)
+  updatedAt      DateTime @updatedAt
+
+  @@unique([organizationId, period, category])
+  @@index([organizationId, period])
+}
+
+// ---------------------------------------------------------------------------
+// Webhook / Notification Service (Module 10) — subscribed endpoints + delivery
+// records, delivered via a BullMQ queue with HMAC signing + retry/backoff.
+// ---------------------------------------------------------------------------
+
+enum DeliveryStatus {
+  PENDING
+  DELIVERED
+  FAILED
+}
+
+model WebhookEndpoint {
+  id             String            @id @default(cuid())
+  organizationId String
+  url            String
+  secret         String
+  events         String[]          @default([]) // subscribed event types; empty = all
+  active         Boolean           @default(true)
+  createdAt      DateTime          @default(now())
+  deliveries     WebhookDelivery[]
+
+  @@index([organizationId])
+}
+
+model WebhookDelivery {
+  id             String          @id @default(cuid())
+  endpoint       WebhookEndpoint @relation(fields: [endpointId], references: [id], onDelete: Cascade)
+  endpointId     String
+  organizationId String
+  eventType      String
+  payload        Json
+  status         DeliveryStatus  @default(PENDING)
+  attempts       Int             @default(0)
+  responseStatus Int?
+  lastError      String?
+  createdAt      DateTime        @default(now())
+  deliveredAt    DateTime?
+
+  @@index([organizationId])
+  @@index([status])
+}
+
+// ---------------------------------------------------------------------------
+// AI Orchestration Service (Module 11) — NL intent -> structured strategy,
+// risk-validated + guardrailed, then handed to Execution.
+// ---------------------------------------------------------------------------
+
+enum StrategyStatus {
+  APPROVED
+  REJECTED
+  EXECUTED
+}
+
+model AiStrategy {
+  id             String         @id @default(cuid())
+  organizationId String
+  intentText     String
+  action         String // swap | invest
+  amount         String
+  riskTolerance  String // low | moderate | high
+  timeHorizon    String // short | long
+  allocations    Json
+  rationale      String
+  status         StrategyStatus @default(APPROVED)
+  reason         String? // rejection reason
+  createdAt      DateTime       @default(now())
+
+  @@index([organizationId])
+}
+
+// Off-chain mirror of an on-chain SmartAccount session key (AccessControlContract / SmartAccount).
+// On-chain contracts enforce the real spending cap + selector allowlist; this is metadata only.
+model SessionKey {
+  id               String       @id @default(cuid())
+  organization     Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organizationId   String
+  publicAddress    String
+  validUntil       DateTime
+  allowedSelectors String[]     @default([])
+  createdAt        DateTime     @default(now())
+  revokedAt        DateTime?
+
+  @@unique([organizationId, publicAddress])
+}

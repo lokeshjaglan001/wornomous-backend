@@ -1,0 +1,67 @@
+╭─── Claude Code v2.1.181 ─────────────────────────────────────────────────────╮
+│                                                    │ Tips for getting        │
+│               Welcome back Humanshu!               │ started                 │
+│                                                    │ Run /init to create a … │
+│                       ▐▛███▜▌                      │ ─────────────────────── │
+│                      ▝▜█████▛▘                     │ What's new              │
+│                        ▘▘ ▝▝                       │ Added `CLAUDE_CODE_DIS… │
+│ Opus 4.8 · Claude Pro · humanshujaglan@gmail.com's │ Fixed hook matchers wi… │
+│ Organization                                       │ Fixed voice dictation … │
+│       ~/Workspace/Projects/WORNOMOUS/Contracts       │ /release-notes for more │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+ ▎ Meet Fable 5, our newest model for complex, long-running work. Switch anytime with /model.
+ ▎ Included in your plan limits until Jul 8, then switch to usage credits to continue.
+
+❯ Punch list to "deployment-ready". Ordered blocker → nice.                     
+  🔴 BLOCKERS (no mainnet without these)                                        
+  1. External audit. Non-negotiable for a system holding funds.                 
+  Router/Vault/PredictionMarket/Perp/Options are high-value targets. Budget 4-8 
+  weeks + fixes.                                                                
+  2. Real venue integration. Perp + Options wrap MOCK venues. Wire real         
+  GMX/Hyperliquid (perp), real price oracle (options), real EigenLayer          
+  (restaking). Their live ABIs differ from my stubs. Until then these 3 don't   
+  work on mainnet.                                                              
+  3. Real oracle for prediction markets. Stage 2 uses MockOracleProvider. Build 
+  real UMA Optimistic Oracle provider (or Chainlink). No real oracle = markets  
+  can't resolve trustlessly.                                                    
+  4. Price feed for options. IOptionsSettlement.getPrice = mock. Wire Chainlink 
+  feeds. Options ITM check is only as safe as the feed.                         
+  5. Fork tests for Stage 3 (EigenLayer, perp venue) — currently zero. Can't    
+  ship an integration you never ran against real state.                         
+  🟠 SHOULD (before real money, post-audit)                                     
+  6. Perp fee collection — closePosition fee is a pass-through read stub. Wire  
+  actual collectFee.                                                            
+  7. Session-key spend extraction — SmartAccount only decodes                   
+  first-uint256-arg. Struct calls (Router.executeSwap, PM.buy) bypass cap.      
+  Per-selector decoder needed, else caps are bypassable for those paths.        
+  8. Timelock/upgrade ops runbook — UUPS upgrades gated by 2-day timelock. Need 
+  documented multisig procedure + who holds ADMIN. PredictionMarket holds       
+  ADMIN_ROLE (for escrow.extendDispute) — audit that trust surface.             
+  9. Deploy script for Stage 2+3 — only DeployStage1.s.sol exists. Write        
+  full-system deploy + role-wiring script (currently only in test helpers).     
+  10. Decimal/unit consistency in Options — intrinsic mixes 18-dec price with   
+  raw collateral. Fine for mock, wrong for real tokens with different decimals. 
+  🟡 NICE (hardening)                                                           
+  - Bug bounty (Immunefi) post-audit.                                           
+  - Testnet deployment + live soak.                                             
+  - Gas optimization pass (LMSR buy ~205k).                                     
+  - Emergency pause runbook + monitoring/alerting.                              
+  - Formal verification of the 2 core invariants (Certora).                     
+  ---                                                                           
+  Fastest honest path: #2/#3/#4 (real integrations) → #5 (fork tests) → #9      
+  (deploy script) → testnet soak → #1 audit → fix → mainnet.                    
+  Everything above #1 is code I can build. #1 is external. Want me to start on  
+  any — real oracle provider, deploy script, or session-key decoder are the     
+  highest-leverage next builds. /caveman /ponytail:ponytail                     
+
+⏺ Punch list clear. Three named builds are the leverage points. Which changes
+  what I build next — need pick.
+
+⏺ User declined to answer questions
+  ⎿  · Which build to start first? (Deploy script (Stage 2+3) / Real oracle 
+     provider / Session-key decoder)
+
+⏺ What you want clarify? Ask.
+
+✻ Baked for 20s

@@ -1,0 +1,14 @@
+# Foundry
+out/
+cache/
+broadcast/
+
+# Slither
+.slither-venv/
+
+# Env / secrets
+.env
+*.env
+
+# Local scratch
+sl*.json
